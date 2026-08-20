@@ -1,0 +1,11 @@
+# 运行数据(SQLite、账号配置、日志)
+data/
+
+# 编译产物
+/usque-admin
+*.exe
+
+# 本地临时文件
+*.sqlite*
+*.log
+.DS_Store

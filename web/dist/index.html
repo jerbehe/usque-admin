@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Usque 管理系统</title>
+<link rel="stylesheet" href="assets/element-plus.css">
+<script src="assets/vue.global.prod.js"></script>
+<script src="assets/element-plus.js"></script>
+<script src="assets/icons.js"></script>
+<style>
+body{margin:0;font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#f5f7fa}
+.layout{display:flex;min-height:100vh}
+.side{width:200px;background:#001529;color:#fff;padding:16px 0}
+.side h2{color:#fff;font-size:16px;text-align:center;margin:8px 0 24px}
+.side .item{padding:12px 24px;cursor:pointer;color:rgba(255,255,255,.7)}
+.side .item.active{background:#1677ff;color:#fff}
+.main{flex:1;padding:24px;max-width:1100px}
+.card{background:#fff;border-radius:8px;padding:20px;margin-bottom:16px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
+.stat{display:inline-block;margin-right:32px}
+.stat b{display:block;font-size:26px;color:#1677ff}
+.logbox{background:#0b1021;color:#c8d3f5;font-family:monospace;font-size:12px;padding:12px;height:420px;overflow:auto;border-radius:6px;white-space:pre-wrap}
+table{width:100%;border-collapse:collapse;background:#fff}
+th,td{padding:10px 12px;border-bottom:1px solid #ebeef5;text-align:left;font-size:13px}
+th{background:#fafafa;color:#606266}
+.badge{padding:2px 8px;border-radius:10px;font-size:12px}
+.b-running{background:#e6f7e6;color:#389b38}.b-exited{background:#fdeaea;color:#c4453c}
+.b-stopped{background:#eee;color:#888}.b-starting{background:#fff7e0;color:#b8860b}
+.b-dup{background:#fff7e0;color:#b8860b}.b-exhausted{background:#ffe9c8;color:#a0522d}
+form label{display:block;font-size:13px;color:#606266;margin:10px 0 4px}
+form input,form select{width:100%;padding:8px;border:1px solid #dcdfe6;border-radius:4px;box-sizing:border-box}
+.btn{padding:8px 16px;border:none;border-radius:4px;cursor:pointer;background:#1677ff;color:#fff;font-size:14px}
+.btn.ghost{background:#fff;color:#606266;border:1px solid #dcdfe6}
+.btn.danger{background:#f56c6c}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.mini{padding:3px 8px;font-size:12px;margin-right:4px}
+.muted{color:#909399;font-size:12px}
+.row{display:flex;gap:12px}.row>div{flex:1}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const {createApp,ref,reactive,onMounted,computed,onUnmounted}=Vue;
+const API=(p,opt)=>fetch('/api'+p,{credentials:'include',...opt}).then(async r=>{
+  const j=await r.json().catch(()=>({code:r.status,msg:'网络错误'}));
+  if(r.status===401&&p!=='/status'&&p!=='/auth/login'&&p!=='/auth/init'&&!opt?.noReload){location.reload();throw new Error('未登录')}
+  if(!r.ok)throw new Error(j.msg||('HTTP '+r.status));return j.data;
+});
+const J=(p,body,method)=>API(p,{method:method||(body?'POST':'GET'),headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+
+// ---------- 登录/初始化组件 ----------
+const LoginView={
+  template:`<div style="display:flex;justify-content:center;align-items:center;height:100vh">
+  <div class="card" style="width:360px">
+    <h2 style="margin-top:0">Usque 管理系统</h2>
+    <template v-if="!initialized">
+      <p class="muted">首次使用,请设置管理员密码(至少 6 位)</p>
+      <form @submit.prevent="init">
+        <label>设置密码</label><input type="password" v-model="pwd" autocomplete="new-password">
+        <label>确认密码</label><input type="password" v-model="pwd2">
+        <div style="margin-top:16px"><button class="btn" :disabled="pwd.length<6||pwd!==pwd2">保存并登录</button></div>
+      </form>
+    </template>
+    <template v-else>
+      <form @submit.prevent="login">
+        <label>管理员密码</label><input type="password" v-model="pwd" autocomplete="current-password">
+        <div style="margin-top:16px"><button class="btn" style="width:100%">登 录</button></div>
+      </form>
+    </template>
+    <p v-if="err" style="color:#f56c6c;font-size:13px">{{err}}</p>
+  </div></div>`,
+  setup(_, {emit}){
+    const initialized=ref(true),pwd=ref(''),pwd2=ref(''),err=ref('');
+    onMounted(async()=>{try{const s=await J('/status');initialized.value=s.initialized}catch(e){}});
+    return{initialized,pwd,pwd2,err,
+      async login(){err.value='';try{await J('/auth/login',{password:pwd.value});emit('ok')}catch(e){err.value=e.message}},
+      async init(){err.value='';try{await J('/auth/init',{password:pwd.value});emit('ok')}catch(e){err.value=e.message}}};
+  }
+};
+
+// ---------- 账号管理 ----------
+const ProfilesView={
+  template:`<div>
+  <div class="card">
+    <h3 style="margin-top:0">注册新账号</h3>
+    <form @submit.prevent="submit">
+      <div class="row">
+        <div><label>数量(1-{{batchMax}})</label><input type="number" v-model="form.count" min="1" :max="batchMax"></div>
+        <div><label>设备名前缀(可选)</label><input v-model="form.name_prefix" placeholder="自动生成"></div>
+      </div>
+      <details style="margin-top:10px">
+        <summary class="muted" style="cursor:pointer">高级选项</summary>
+        <div class="row">
+          <div><label>locale</label><input v-model="form.locale" placeholder="en_US"></div>
+          <div><label>model</label><input v-model="form.model" placeholder="pc"></div>
+        </div>
+        <label>JWT / team token(可选)</label><input v-model="form.jwt">
+      </details>
+      <label style="display:flex;align-items:center;gap:6px;margin-top:12px;cursor:pointer">
+        <input type="checkbox" v-model="form.accept_tos" style="width:auto"> 我接受 Cloudflare Terms of Service(必选)
+      </label>
+      <button class="btn" style="margin-top:12px" :disabled="!form.accept_tos||busy">开始注册</button>
+      <span v-if="batchId" class="muted" style="margin-left:12px">任务进行中…{{batchText}}</span>
+    </form>
+    <div v-if="jobs.length" style="margin-top:12px">
+      <div v-for="j in jobs" :key="j.id" class="muted">
+        #{{j.id}} {{j.status}}
+        <span v-if="j.status==='success'" style="color:#389b38">✔ 配置 #{{j.profile_id}}</span>
+        <span v-if="j.status==='failed'" style="color:#c4453c">✘ {{j.result}}</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h3 style="margin-top:0">账号配置
+      <button class="btn ghost mini" @click="load()">刷新</button>
+      <button class="btn ghost mini" @click="importCfg">导入</button>
+      <input ref="file" type="file" accept=".json" style="display:none" @change="onFile">
+    </h3>
+    <div style="overflow:auto"><table>
+      <thead><tr><th>ID</th><th>设备名</th><th>隧道 IPv4 / IPv6</th><th>状态</th><th>端口</th><th>出口 IP / PoP</th><th>注册时间</th><th>操作</th></tr></thead>
+      <tbody>
+        <tr v-for="p in profiles" :key="p.id">
+          <td>{{p.id}}</td><td>{{p.name}}</td>
+          <td class="muted">{{p.ipv4}}<br>{{p.ipv6}}</td>
+          <td><span class="badge" :class="'b-'+(p.instance?p.instance.status:'stopped')">{{p.instance?p.instance.status:'未启动'}}</span>
+            <span v-if="p.instance&&p.instance.dedup_state" class="badge" :class="'b-'+p.instance.dedup_state">{{p.instance.dedup_state==='exhausted'?'出口池穷尽':'出口重复'}}</span></td>
+          <td>{{p.instance?p.instance.port:'-'}}</td>
+          <td class="muted">{{p.instance&&p.instance.egress_ip?p.instance.egress_ip:'-'}}<br>{{p.instance&&p.instance.egress_colo?p.instance.egress_colo:''}}</td>
+          <td class="muted">{{(p.created_at||'').slice(0,19)}}</td>
+          <td style="white-space:nowrap">
+            <template v-if="!p.instance||p.instance.status==='stopped'||p.instance.status==='exited'">
+              <button class="btn mini" @click="openStart(p)">启动</button>
+            </template>
+            <template v-else>
+              <button class="btn ghost mini" @click="stop(p)">停止</button>
+            </template>
+            <button class="btn ghost mini" @click="showLogs(p)">日志</button>
+            <button class="btn ghost mini" @click="detail(p)">详情</button>
+            <button class="btn ghost mini" @click="probe(p)">探测</button>
+            <a class="btn ghost mini" :href="'/api/profiles/'+p.id+'/export'" style="text-decoration:none">导出</a>
+            <button class="btn danger mini" @click="del(p)">删除</button>
+          </td>
+        </tr>
+        <tr v-if="!profiles.length"><td colspan="8" class="muted" style="text-align:center">暂无配置,先注册一个账号</td></tr>
+      </tbody>
+    </table></div>
+  </div>
+
+  <!-- 启动弹窗 -->
+  <div v-if="startDlg" style="position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;justify-content:center;align-items:center" @click.self="startDlg=null">
+    <div class="card" style="width:420px;margin:0">
+      <h3 style="margin-top:0">启动实例 — {{startDlg.p.name}}</h3>
+      <form @submit.prevent="doStart">
+        <label>代理模式</label>
+        <select v-model="startDlg.mode"><option value="socks">SOCKS5</option><option value="http">HTTP 代理</option></select>
+        <label>监听地址</label><input v-model="startDlg.bind">
+        <label>端口(留空自动分配)</label><input type="number" v-model.number="startDlg.port" placeholder="自动">
+        <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">高级参数</summary>
+          <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" v-model="startDlg.extra.ipv6" style="width:auto"> IPv6 优先连接 MASQUE</label>
+          <label>keepalive(如 30s)</label><input v-model="startDlg.extra.keepalive">
+          <label>connect-port</label><input type="number" v-model.number="startDlg.extra.connect_port">
+        </details>
+        <div style="margin-top:16px"><button class="btn" :disabled="startDlg.busy">启动</button>
+        <button class="btn ghost" type="button" @click="startDlg=null" style="margin-left:8px">取消</button></div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 详情弹窗 -->
+  <div v-if="detailDlg" style="position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;justify-content:center;align-items:center" @click.self="detailDlg=null">
+    <div class="card" style="width:520px;margin:0;max-height:80vh;overflow:auto">
+      <h3 style="margin-top:0">配置详情 — {{detailDlg.p.name}}</h3>
+      <pre class="logbox" style="height:auto">{{detailDlg.cfgText}}</pre>
+      <div style="margin-top:12px">
+        <button v-if="detailDlg.masked" class="btn ghost" @click="detail(detailDlg.p,true)">显示完整内容</button>
+        <button class="btn" @click="copyCfg">复制 JSON</button>
+        <button class="btn ghost" @click="detailDlg=null" style="float:right">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 日志抽屉 -->
+  <div v-if="logDlg" style="position:fixed;inset:0;background:rgba(0,0,0,.3)" @click.self="logDlg=null">
+    <div style="position:absolute;right:0;top:0;bottom:0;width:640px;background:#fff;padding:16px;overflow:auto">
+      <h3>实例日志 — {{logDlg.p.name}}
+        <button class="btn ghost mini" @click="logFollow=!logFollow">{{logFollow?'暂停':'跟随'}}</button>
+        <button class="btn ghost mini" @click="clearLog">清屏</button>
+        <button class="btn ghost mini" @click="logDlg=null;stopSSE()">关闭</button></h3>
+      <div class="logbox" ref="logbox"><div v-for="(l,i) in logLines" :key="i">{{l}}</div></div>
+    </div>
+  </div>
+</div>`,
+  setup(){
+    const profiles=ref([]),busy=ref(false),batchId=ref(''),jobs=ref([]),batchMax=ref(5),p0=null;
+    const form=reactive({count:1,name_prefix:'',locale:'',model:'',jwt:'',accept_tos:false});
+    const startDlg=ref(null),detailDlg=ref(null),logDlg=ref(null);
+    const logLines=ref([]),logFollow=ref(true);let es=null;
+    const file=ref(null);
+    let pollTimer=null;
+
+    async function load(){
+      try{profiles.value=await J('/profiles')}catch(e){}
+      try{const s=await J('/settings');batchMax.value=parseInt(s.batch_max)||5}catch(e){}
+    }
+    onMounted(()=>{load();pollTimer=setInterval(load,5000)});
+    onUnmounted(()=>{clearInterval(pollTimer);stopSSE()});
+
+    async function submit(){
+      busy.value=true;jobs.value=[];
+      try{
+        const r=await J('/profiles',{count:+form.count,name_prefix:form.name_prefix,locale:form.locale,model:form.model,jwt:form.jwt,accept_tos:form.accept_tos});
+        batchId.value=r.batch_id;pollJobs();
+      }catch(e){alert(e.message)}busy.value=false;
+    }
+    function pollJobs(){
+      const t=setInterval(async()=>{
+        try{
+          jobs.value=await J('/jobs/'+batchId.value);
+          if(jobs.value.every(j=>j.status==='success'||j.status==='failed')){clearInterval(t);load()}
+        }catch(e){}
+      },2000);
+    }
+    const batchText=computed(()=>{const d=jobs.value.filter(j=>j.status==='success').length;return jobs.value.length?` ${d}/${jobs.value.length} 完成`:''});
+
+    function openStart(p){startDlg.value={p,mode:p.mode||'socks',bind:'0.0.0.0',port:null,extra:{ipv6:false,keepalive:'',connect_port:0},busy:false}}
+    async function doStart(){
+      const d=startDlg.value;d.busy=true;
+      try{
+        await J('/profiles/'+d.p.id+'/instance',{mode:d.mode,bind:d.bind,port:d.port||0,extra:d.extra});
+        startDlg.value=null;load();
+      }catch(e){alert('启动失败:'+e.message);d.busy=false}
+    }
+    async function stop(p){if(!confirm('停止实例 '+p.name+'?'))return;try{await J('/profiles/'+p.id+'/instance',null,'DELETE');load()}catch(e){alert(e.message)}}
+    async function del(p){
+      if(!confirm(`删除配置 ${p.name}(#${p.id})?将同时删除配置文件,不可恢复!`))return;
+      try{await J('/profiles/'+p.id,null,'DELETE');load()}catch(e){alert(e.message)}
+    }
+    async function detail(p,reveal){
+      try{
+        const d=await J('/profiles/'+p.id+(reveal?'?reveal=1':''));
+        p0=p;
+        detailDlg.value={p,masked:!!d.config_masked,cfg:JSON.stringify(d.config,null,2)};
+      }catch(e){alert(e.message)}
+    }
+    function copyCfg(){navigator.clipboard.writeText(detailDlg.value.cfg).then(()=>alert('已复制(含敏感信息,注意保管)'))}
+    async function probe(p){try{const r=await J('/probe/'+p.id);alert(`出口 IP: ${r.egress_ip}\nPoP: ${r.colo}\nwarp: ${r.warp}`);load()}catch(e){alert(e.message)}}
+    function showLogs(p){
+      logDlg.value={p};logLines.value=[];stopSSE();
+      J('/profiles/'+p.id+'/logs').then(d=>{logLines.value=d.lines||[]});
+      es=new EventSource('/api/profiles/'+p.id+'/logs?follow=1');
+      es.onmessage=ev=>{if(logFollow.value)logLines.value.push(ev.data)};
+      es.onerror=()=>{};
+    }
+    function stopSSE(){if(es){es.close();es=null}}
+    function clearLog(){logLines.value=[]}
+    function importCfg(){file.value.click()}
+    async function onFile(ev){
+      const f=ev.target.files[0];if(!f)return;
+      const fd=new FormData();fd.append('file',f);
+      try{await fetch('/api/profiles/import',{method:'POST',credentials:'include',body:fd}).then(r=>r.json());load()}catch(e){alert(e.message)}
+      ev.target.value='';
+    }
+    return{profiles,form,busy,batchId,jobs,batchMax,batchText,submit,load,openStart,startDlg,doStart,stop,del,detail,detailDlg,copyCfg,probe,showLogs,logDlg,logLines,logFollow,clearLog,stopSSE,importCfg,file,onFile,p0};
+  }
+};
+
+// ---------- 总览 ----------
+const OverviewView={
+  template:`<div>
+  <div class="card">
+    <h3 style="margin-top:0">总览</h3>
+    <div class="stat"><b>{{o.profile_total}}</b>配置总数</div>
+    <div class="stat"><b>{{o.running}}</b>运行中实例</div>
+    <div class="stat"><b>{{o.exited}}</b>已退出</div>
+    <div class="stat"><b>{{o.port_total}}</b>端口池容量</div>
+  </div>
+  <div v-if="o.orphans&&o.orphans.length" class="card" style="border:1px solid #e6a23c">
+    <h3 style="margin-top:0;color:#b8860b">发现未登记的 usque 进程</h3>
+    <div v-for="orp in o.orphans" :key="orp.pid" class="muted">PID {{orp.pid}}:{{orp.cmdline.join(' ')}}</div>
+    <button class="btn danger" style="margin-top:8px" @click="stopOrphans">全部停止</button>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">实例状态(5s 自动刷新)</h3>
+    <table><thead><tr><th>配置</th><th>模式</th><th>监听</th><th>状态</th><th>出口 IP / PoP</th><th>去重</th><th>最近退出原因</th></tr></thead>
+    <tbody><tr v-for="v in o.instances||[]" :key="v.id">
+      <td>{{v.name}}</td><td>{{v.instance?v.instance.mode:'-'}}</td>
+      <td class="muted">{{v.instance?v.instance.bind_addr+':'+v.instance.port:'-'}}</td>
+      <td><span class="badge" :class="'b-'+(v.instance?v.instance.status:'stopped')">{{v.instance?v.instance.status:'-'}}</span></td>
+      <td class="muted">{{v.instance&&v.instance.egress_ip?v.instance.egress_ip:'-'}} {{v.instance&&v.instance.egress_colo?'('+v.instance.egress_colo+')':''}}</td>
+      <td><span v-if="v.instance&&v.instance.dedup_state" class="badge" :class="'b-'+v.instance.dedup_state">{{v.instance.dedup_state}}</span><span v-else class="muted">正常</span></td>
+      <td class="muted">{{v.instance&&v.instance.last_exit?v.instance.last_exit:''}}</td>
+    </tr></tbody></table>
+    <p class="muted" style="margin-bottom:0">说明:各实例公网出口 IP 为 Cloudflare PoP 共享地址,可能相同;去重为尽力而为,以 colo 展示为准。</p>
+  </div></div>`,
+  setup(){
+    const o=ref({});let t;
+    async function load(){try{o.value=await J('/overview')}catch(e){}}
+    onMounted(()=>{load();t=setInterval(load,5000)});
+    onUnmounted(()=>clearInterval(t));
+    async function stopOrphans(){
+      if(!confirm('停止全部未登记进程?'))return;
+      for(const orp of(o.value.orphans||[])){try{await J('/orphans/stop',{pid:orp.pid})}catch(e){}}
+      load();
+    }
+    return{o,stopOrphans};
+  }
+};
+
+// ---------- 设置 ----------
+const SettingsView={
+  template:`<div><div class="card">
+  <h3 style="margin-top:0">系统设置</h3>
+  <form @submit.prevent="save">
+    <div class="row">
+      <div><label>usque 二进制路径</label><input v-model="s.usque_bin"></div>
+      <div><label>管理监听地址(重启生效)</label><input v-model="s.listen_addr"></div>
+    </div>
+    <div class="row">
+      <div><label>端口池最小</label><input type="number" v-model="s.port_min"></div>
+      <div><label>端口池最大</label><input type="number" v-model="s.port_max"></div>
+    </div>
+    <div class="row">
+      <div><label>批量注册上限</label><input type="number" v-model="s.batch_max"></div>
+      <div><label>注册任务间隔(秒)</label><input type="number" v-model="s.register_interval"></div>
+    </div>
+    <div class="row">
+      <div><label>注册失败重试次数</label><input type="number" v-model="s.register_retry"></div>
+      <div><label>重试间隔(秒)</label><input type="number" v-model="s.retry_interval"></div>
+    </div>
+    <div class="row">
+      <div><label>自动拉起(重启恢复)</label><select v-model="s.auto_restart"><option value="off">off</option><option value="on">on</option></select></div>
+      <div><label>关闭策略</label><select v-model="s.shutdown_policy"><option value="stop">stop(管理服务停止时全停)</option><option value="keep">keep(保留隧道)</option></select></div>
+    </div>
+    <div class="row">
+      <div><label>去重重连上限</label><input type="number" v-model="s.dedup_retry_max"></div>
+      <div><label>穷尽判定次数(同 IP)</label><input type="number" v-model="s.dedup_exhaust_n"></div>
+    </div>
+    <div class="row">
+      <div><label>出口巡检周期(秒)</label><input type="number" v-model="s.patrol_interval"></div>
+      <div><label>connect-port 列表(JSON)</label><input v-model="s.connect_ports"></div>
+    </div>
+    <label>端点 IP 段(JSON)</label><input v-model="s.endpoints">
+    <button class="btn" style="margin-top:16px" :disabled="busy">保存设置</button>
+  </form>
+  </div>
+  <div class="card">
+    <h3 style="margin-top:0">修改密码</h3>
+    <form @submit.prevent="changePwd">
+      <label>旧密码</label><input type="password" v-model="pw.old">
+      <label>新密码(≥6 位)</label><input type="password" v-model="pw.new">
+      <button class="btn" style="margin-top:12px" :disabled="pw.new.length<6">修改</button>
+    </form>
+  </div></div>`,
+  setup(){
+    const s=reactive({}),pw=reactive({old:'',new:''}),busy=ref(false);
+    onMounted(async()=>{Object.assign(s,await J('/settings'))});
+    async function save(){
+      busy.value=true;
+      try{await J('/settings',s,'PUT');alert('已保存')}catch(e){alert(e.message)}busy.value=false;
+    }
+    async function changePwd(){
+      try{await J('/auth/init',{old:pw.old,new:pw.new});alert('密码已修改');pw.old=pw.new=''}catch(e){alert(e.message)}
+    }
+    return{s,pw,busy,save,changePwd};
+  }
+};
+
+// ---------- 主应用 ----------
+const App={
+  components:{LoginView,ProfilesView,OverviewView,SettingsView},
+  template:`<login-view v-if="!logged" @ok="logged=true;page='profiles'"></login-view>
+  <div v-else class="layout">
+    <div class="side">
+      <h2>Usque 管理</h2>
+      <div class="item" :class="{active:page==='overview'}" @click="page='overview'">📊 总览</div>
+      <div class="item" :class="{active:page==='profiles'}" @click="page='profiles'">👤 账号管理</div>
+      <div class="item" :class="{active:page==='settings'}" @click="page='settings'">⚙️ 系统设置</div>
+      <div class="item" @click="logout" style="margin-top:40px">🚪 退出登录</div>
+    </div>
+    <div class="main">
+      <overview-view v-if="page==='overview'"></overview-view>
+      <profiles-view v-else-if="page==='profiles'"></profiles-view>
+      <settings-view v-else></settings-view>
+    </div>
+  </div>`,
+  setup(){
+    const logged=ref(false),page=ref('profiles');
+    onMounted(async()=>{
+      try{
+        const s=await J('/status');
+        if(s.initialized){
+          // 探测会话是否有效:401 不触发 reload,否则形成无限刷新循环
+          await API('/profiles',{noReload:true});
+          logged.value=true;
+        }
+      }catch(e){/* 未登录,停留在登录页 */}
+    });
+    async function logout(){try{await J('/auth/logout')}catch(e){}location.reload()}
+    return{logged,page,logout};
+  }
+};
+const app=createApp(App);
+for(const[k,v]of Object.entries(ElementPlusIconsVue||{}))app.component(k,v);
+app.use(ElementPlus);app.mount('#app');
+</script>
+</body>
+</html>

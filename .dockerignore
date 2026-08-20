@@ -1,0 +1,7 @@
+# 构建上下文瘦身,并避免宿主数据进入镜像
+data/
+*.sqlite*
+.git/
+usque-admin
+Dockerfile
+docker-compose.yml
