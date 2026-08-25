@@ -17,6 +17,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
 
+	"usque-admin/internal/cloudflare"
 	"usque-admin/internal/jobs"
 	"usque-admin/internal/manager"
 	"usque-admin/internal/probe"
@@ -423,6 +424,86 @@ func min(a, b int) int {
 	return b
 }
 
+// ---------- 账号详情 / 可用性探测(FR:账号管理) ----------
+
+// profileCreds 从 usque 配置文件取 device id 与 access_token。
+func profileCreds(p *store.Profile) (id, token string, err error) {
+	cfg, err := readConfigFile(p.ConfigPath)
+	if err != nil {
+		return "", "", fmt.Errorf("读取配置文件失败: %w", err)
+	}
+	str := func(k string) string {
+		if v, ok := cfg[k].(string); ok {
+			return v
+		}
+		return ""
+	}
+	id, token = str("id"), str("access_token")
+	if id == "" || token == "" {
+		return "", "", fmt.Errorf("配置文件缺少 id / access_token")
+	}
+	return id, token, nil
+}
+
+// handleGetAccount 账号详情:Cloudflare 账号信息 + 设备列表。
+func (s *Server) handleGetAccount(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	p, err := s.store.GetProfile(id)
+	if err != nil {
+		fail(c, 404, "配置不存在")
+		return
+	}
+	devID, token, err := profileCreds(p)
+	if err != nil {
+		fail(c, 500, err.Error())
+		return
+	}
+	account, err := cloudflare.GetAccount(devID, token)
+	if err != nil {
+		fail(c, 502, "获取账号信息失败: "+err.Error())
+		return
+	}
+	devices, devErr := cloudflare.GetDevices(devID, token)
+	ok(c, gin.H{"account": account, "devices": devices, "devices_error": devErrMsg(devErr)})
+}
+
+func devErrMsg(err error) string {
+	if err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// handleCheckAccount 探测账号是否可用:凭据调 Cloudflare account API,
+// 200 = 可用;401/403/404 = token 失效或账号被注销。
+func (s *Server) handleCheckAccount(c *gin.Context) {
+	id, _ := strconv.ParseInt(c.Param("id"), 10, 64)
+	p, err := s.store.GetProfile(id)
+	if err != nil {
+		fail(c, 404, "配置不存在")
+		return
+	}
+	devID, token, err := profileCreds(p)
+	if err != nil {
+		fail(c, 500, err.Error())
+		return
+	}
+	account, err := cloudflare.GetAccount(devID, token)
+	if err != nil {
+		ok(c, gin.H{"available": false, "error": err.Error()})
+		return
+	}
+	ok(c, gin.H{
+		"available":     true,
+		"account_type":  account.AccountType,
+		"account_id":    account.ID,
+		"quota":         account.Quota,
+		"premium_data":  account.PremiumData,
+		"warp_plus":     account.WarpPlus,
+		"updated":       account.Updated,
+	})
+}
+
 // ---------- instance ----------
 
 func settingInt(st *store.Store, key, def string) int {
@@ -808,6 +889,8 @@ func (s *Server) Router() *gin.Engine {
 			auth.GET("/profiles/:id", s.handleGetProfile)
 			auth.DELETE("/profiles/:id", s.handleDeleteProfile)
 			auth.GET("/profiles/:id/export", s.handleExportProfile)
+			auth.GET("/profiles/:id/account", s.handleGetAccount)
+			auth.POST("/profiles/:id/check", s.handleCheckAccount)
 			auth.POST("/profiles/import", s.handleImportProfile)
 			auth.POST("/profiles/:id/instance", s.handleStartInstance)
 			auth.DELETE("/profiles/:id/instance", s.handleStopInstance)

@@ -138,7 +138,8 @@ const ProfilesView={
             </template>
             <button class="btn ghost mini" @click="showLogs(p)">日志</button>
             <button class="btn ghost mini" @click="detail(p)">详情</button>
-            <button class="btn ghost mini" @click="probe(p)">探测</button>
+            <button class="btn ghost mini" @click="check(p)">探测</button>
+            <button v-if="p.instance&&p.instance.status==='running'" class="btn ghost mini" @click="probe(p)">出口探测</button>
             <a class="btn ghost mini" :href="'/api/profiles/'+p.id+'/export'" style="text-decoration:none">导出</a>
             <button class="btn danger mini" @click="del(p)">删除</button>
           </td>
@@ -170,12 +171,47 @@ const ProfilesView={
 
   <!-- 详情弹窗 -->
   <div v-if="detailDlg" style="position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;justify-content:center;align-items:center" @click.self="detailDlg=null">
-    <div class="card" style="width:520px;margin:0;max-height:80vh;overflow:auto">
+    <div class="card" style="width:560px;margin:0;max-height:80vh;overflow:auto">
       <h3 style="margin-top:0">配置详情 — {{detailDlg.p.name}}</h3>
-      <pre class="logbox" style="height:auto">{{detailDlg.cfgText}}</pre>
+      <div style="margin-bottom:8px">
+        <button class="btn mini" :class="{ghost:detailDlg.tab!=='cfg'}" @click="detailDlg.tab='cfg'">配置文件</button>
+        <button class="btn mini" :class="{ghost:detailDlg.tab!=='acct'}" @click="detailDlg.tab='acct';loadAccount(detailDlg.p)">账号信息</button>
+        <button class="btn mini" :class="{ghost:detailDlg.tab!=='dev'}" @click="detailDlg.tab='dev';loadAccount(detailDlg.p)">设备列表</button>
+      </div>
+      <div v-if="detailDlg.tab==='cfg'">
+        <pre class="logbox" style="height:auto">{{detailDlg.cfgText}}</pre>
+        <div style="margin-top:12px">
+          <button v-if="detailDlg.masked" class="btn ghost" @click="detail(detailDlg.p,true)">显示完整内容</button>
+          <button class="btn" @click="copyCfg">复制 JSON</button>
+        </div>
+      </div>
+      <div v-else-if="detailDlg.tab==='acct'">
+        <p v-if="detailDlg.acctLoading" class="muted">查询 Cloudflare API 中…</p>
+        <p v-else-if="detailDlg.acctErr" style="color:#c4453c;font-size:13px">{{detailDlg.acctErr}}</p>
+        <table v-else-if="detailDlg.acct"><tbody>
+          <tr><td>账号 ID</td><td>{{detailDlg.acct.id}}</td></tr>
+          <tr><td>类型</td><td>{{detailDlg.acct.account_type||'-'}}</td></tr>
+          <tr><td>WARP+</td><td>{{detailDlg.acct.warp_plus?'是':'否'}}</td></tr>
+          <tr><td>流量配额</td><td>{{detailDlg.acct.quota>0?detailDlg.acct.quota:'无限'}}</td></tr>
+          <tr><td>Premium Data</td><td>{{detailDlg.acct.premium_data>0?detailDlg.acct.premium_data:'-'}}</td></tr>
+          <tr><td>创建时间</td><td class="muted">{{(detailDlg.acct.created||'').replace('T',' ').slice(0,19)}}</td></tr>
+          <tr><td>更新时间</td><td class="muted">{{(detailDlg.acct.updated||'').replace('T',' ').slice(0,19)}}</td></tr>
+          <tr v-if="detailDlg.acct.license"><td>License</td><td>{{detailDlg.acct.license}}</td></tr>
+        </tbody></table>
+      </div>
+      <div v-else>
+        <p v-if="detailDlg.acctLoading" class="muted">查询 Cloudflare API 中…</p>
+        <p v-else-if="detailDlg.devErr" style="color:#c4453c;font-size:13px">{{detailDlg.devErr}}</p>
+        <table v-else-if="detailDlg.devices&&detailDlg.devices.length"><thead><tr><th>设备</th><th>型号</th><th>激活时间</th><th>活跃</th></tr></thead>
+        <tbody><tr v-for="d in detailDlg.devices" :key="d.id">
+          <td>{{d.name||d.id}}</td><td class="muted">{{d.type}} / {{d.model}}</td>
+          <td class="muted">{{(d.activated||'').replace('T',' ').slice(0,19)}}</td>
+          <td><span class="badge" :class="d.active?'b-running':'b-stopped'">{{d.active?'在线':'离线'}}</span></td>
+        </tr></tbody></table>
+        <p v-else class="muted">无设备记录</p>
+      </div>
       <div style="margin-top:12px">
-        <button v-if="detailDlg.masked" class="btn ghost" @click="detail(detailDlg.p,true)">显示完整内容</button>
-        <button class="btn" @click="copyCfg">复制 JSON</button>
+        <button class="btn ghost" @click="check(detailDlg.p)">探测账号可用性</button>
         <button class="btn ghost" @click="detailDlg=null" style="float:right">关闭</button>
       </div>
     </div>
@@ -241,8 +277,27 @@ const ProfilesView={
       try{
         const d=await J('/profiles/'+p.id+(reveal?'?reveal=1':''));
         p0=p;
-        detailDlg.value={p,masked:!!d.config_masked,cfg:JSON.stringify(d.config,null,2)};
+        detailDlg.value={p,tab:'cfg',masked:!!d.config_masked,cfg:JSON.stringify(d.config,null,2)};
       }catch(e){alert(e.message)}
+    }
+    async function loadAccount(p){
+      const d=detailDlg.value;if(!d||d.acctLoaded)return;
+      d.acctLoading=true;
+      try{
+        const r=await J('/profiles/'+p.id+'/account');
+        d.acct=r.account;d.devices=r.devices||[];d.acctLoaded=true;d.acctErr='';
+      }catch(e){d.acctErr=e.message}
+      d.acctLoading=false;
+    }
+    async function check(p){
+      try{
+        const r=await J('/profiles/'+p.id+'/check',{});
+        if(r.available){
+          alert(`✔ 账号可用\n类型: ${r.account_type||'-'}${r.warp_plus?'(WARP+)':''}\n账号 ID: ${r.account_id}\n更新时间: ${(r.updated||'').replace('T',' ').slice(0,19)}`);
+        }else{
+          alert(`✘ 账号不可用\n${r.error}`);
+        }
+      }catch(e){alert('探测失败:'+e.message)}
     }
     function copyCfg(){navigator.clipboard.writeText(detailDlg.value.cfg).then(()=>alert('已复制(含敏感信息,注意保管)'))}
     async function probe(p){try{const r=await J('/probe/'+p.id);alert(`出口 IP: ${r.egress_ip}\nPoP: ${r.colo}\nwarp: ${r.warp}`);load()}catch(e){alert(e.message)}}
@@ -262,7 +317,7 @@ const ProfilesView={
       try{await fetch('/api/profiles/import',{method:'POST',credentials:'include',body:fd}).then(r=>r.json());load()}catch(e){alert(e.message)}
       ev.target.value='';
     }
-    return{profiles,form,busy,batchId,jobs,batchMax,batchText,submit,load,openStart,startDlg,doStart,stop,del,detail,detailDlg,copyCfg,probe,showLogs,logDlg,logLines,logFollow,clearLog,stopSSE,importCfg,file,onFile,p0};
+    return{profiles,form,busy,batchId,jobs,batchMax,batchText,submit,load,openStart,startDlg,doStart,stop,del,detail,detailDlg,copyCfg,probe,check,loadAccount,showLogs,logDlg,logLines,logFollow,clearLog,stopSSE,importCfg,file,onFile,p0};
   }
 };
 
