@@ -5,9 +5,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"usque-admin/internal/store"
@@ -71,6 +74,56 @@ func Probe(mode, bindAddr string, port int) (*Result, error) {
 		return nil, fmt.Errorf("trace 响应缺少 ip 字段")
 	}
 	return r, nil
+}
+
+// PortResult 端点单端口 TCP 拨测结果。
+type PortResult struct {
+	Port      int    `json:"port"`
+	OK        bool   `json:"ok"`
+	LatencyMS int64  `json:"latency_ms"`
+	Err       string `json:"err,omitempty"`
+}
+
+// EndpointResult 一个端点的探测结果。
+type EndpointResult struct {
+	IP       string       `json:"ip"`
+	ProbedAt time.Time    `json:"probed_at"`
+	Ports    []PortResult `json:"ports"`
+}
+
+// BestLatencyMS 最快可用端口延迟;全部失败返回 -1。
+func (r *EndpointResult) BestLatencyMS() int64 {
+	best := int64(-1)
+	for _, p := range r.Ports {
+		if p.OK && (best < 0 || p.LatencyMS < best) {
+			best = p.LatencyMS
+		}
+	}
+	return best
+}
+
+// ProbeEndpoint 对端点 IP 的各 connect-port 并发 TCP 拨测(连通性/延迟)。
+// 说明:仅测 TCP 可达性,QUIC/UDP 实际隧道质量可能不同。
+func ProbeEndpoint(ip string, ports []int) *EndpointResult {
+	res := &EndpointResult{IP: ip, ProbedAt: time.Now(), Ports: make([]PortResult, len(ports))}
+	var wg sync.WaitGroup
+	for i, port := range ports {
+		wg.Add(1)
+		go func(i, port int) {
+			defer wg.Done()
+			start := time.Now()
+			conn, err := net.DialTimeout("tcp", net.JoinHostPort(ip, strconv.Itoa(port)), 3*time.Second)
+			latency := time.Since(start).Milliseconds()
+			if err != nil {
+				res.Ports[i] = PortResult{Port: port, OK: false, Err: err.Error()}
+				return
+			}
+			conn.Close()
+			res.Ports[i] = PortResult{Port: port, OK: true, LatencyMS: latency}
+		}(i, port)
+	}
+	wg.Wait()
+	return res
 }
 
 // Deduper 出口 IP 去重器。

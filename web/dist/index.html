@@ -266,6 +266,94 @@ const ProfilesView={
   }
 };
 
+// ---------- 端点管理 ----------
+const EndpointsView={
+  template:`<div><div class="card">
+  <h3 style="margin-top:0">WARP 端点管理
+    <button class="btn ghost mini" @click="load()">刷新</button>
+    <button class="btn mini" :disabled="probeAllBusy" @click="probeAll()">全部探测</button>
+  </h3>
+  <p class="muted">端点列表来自 系统设置 → 端点 IP 段;探测为各 connect-port 的 TCP 拨测(仅测可达性/延迟,QUIC/UDP 实际质量可能不同)。</p>
+  <table><thead><tr><th>端点 IP</th><th>运行中实例</th><th>最近探测</th><th>最快端口延迟</th><th>操作</th></tr></thead>
+  <tbody>
+    <tr v-for="ep in eps" :key="ep.ip">
+      <td>{{ep.ip}}</td>
+      <td>{{ep.running_users}}</td>
+      <td class="muted">{{ep.last_probe?(ep.last_probe.probed_at||'').slice(0,19).replace('T',' '):'未探测'}}</td>
+      <td>
+        <span v-if="ep.best_latency_ms!==null&&ep.best_latency_ms>=0" style="color:#389b38">{{ep.best_latency_ms}} ms</span>
+        <span v-else-if="ep.best_latency_ms!==null" style="color:#c4453c">不可达</span>
+        <span v-else class="muted">-</span>
+      </td>
+      <td style="white-space:nowrap">
+        <button class="btn ghost mini" @click="detail(ep)">详情</button>
+        <button class="btn mini" :disabled="ep.busy" @click="probeOne(ep)">{{ep.busy?'探测中…':'探测'}}</button>
+      </td>
+    </tr>
+    <tr v-if="!eps.length"><td colspan="5" class="muted" style="text-align:center">端点列表为空,请到系统设置配置 endpoints</td></tr>
+  </tbody></table>
+  <p class="muted" v-if="ports.length">connect-port 池:{{ports.join(', ')}}</p>
+</div>
+
+<!-- 端点详情弹窗 -->
+<div v-if="dlg" style="position:fixed;inset:0;background:rgba(0,0,0,.4);display:flex;justify-content:center;align-items:center" @click.self="dlg=null">
+  <div class="card" style="width:560px;margin:0;max-height:80vh;overflow:auto">
+    <h3 style="margin-top:0">端点详情 — {{dlg.ip}}
+      <button class="btn mini" style="margin-left:8px" :disabled="dlg.busy" @click="reprobe">重新探测</button>
+      <button class="btn ghost" style="float:right" @click="dlg=null">关闭</button>
+    </h3>
+    <h4>端口探测结果</h4>
+    <table v-if="dlg.last_probe"><thead><tr><th>端口</th><th>状态</th><th>延迟</th><th>错误</th></tr></thead>
+    <tbody><tr v-for="p in dlg.last_probe.ports" :key="p.port">
+      <td>{{p.port}}</td>
+      <td><span class="badge" :class="p.ok?'b-running':'b-exited'">{{p.ok?'可达':'失败'}}</span></td>
+      <td>{{p.ok?p.latency_ms+' ms':'-'}}</td>
+      <td class="muted">{{p.err||''}}</td>
+    </tr></tbody></table>
+    <p v-else class="muted">尚未探测,点击"重新探测"。</p>
+    <h4>使用该端点的实例({{dlg.users.length}})</h4>
+    <table v-if="dlg.users.length"><thead><tr><th>配置</th><th>监听</th><th>状态</th><th>出口 IP / PoP</th></tr></thead>
+    <tbody><tr v-for="u in dlg.users" :key="u.instance_id">
+      <td>{{u.name||('#'+u.profile_id)}}</td>
+      <td class="muted">{{u.listen}}</td>
+      <td><span class="badge" :class="'b-'+u.status">{{u.status}}</span></td>
+      <td class="muted">{{u.egress_ip||'-'}} {{u.egress_colo?'('+u.egress_colo+')':''}}</td>
+    </tr></tbody></table>
+    <p v-else class="muted">暂无实例显式使用该端点(实例未指定 endpoint 时使用 usque 默认端点)。</p>
+  </div>
+</div>
+</div>`,
+  setup(){
+    const eps=ref([]),ports=ref([]),dlg=ref(null),probeAllBusy=ref(false);
+    async function load(){
+      try{const d=await J('/endpoints');eps.value=d.endpoints||[];ports.value=d.connect_ports||[]}catch(e){}
+    }
+    onMounted(load);
+    async function probeOne(ep){
+      ep.busy=true;
+      try{const d=await J('/endpoints/'+encodeURIComponent(ep.ip)+'/probe',{});Object.assign(ep,{last_probe:d.last_probe,best_latency_ms:d.best_latency_ms})}
+      catch(e){alert('探测失败:'+e.message)}
+      ep.busy=false;
+    }
+    async function probeAll(){
+      probeAllBusy.value=true;
+      for(const ep of eps.value){await probeOne(ep)}
+      probeAllBusy.value=false;
+    }
+    async function detail(ep){
+      try{dlg.value=await J('/endpoints/'+encodeURIComponent(ep.ip))}
+      catch(e){alert(e.message)}
+    }
+    async function reprobe(){
+      dlg.value.busy=true;
+      try{Object.assign(dlg.value,await J('/endpoints/'+encodeURIComponent(dlg.value.ip)+'/probe',{}));load()}
+      catch(e){alert(e.message)}
+      dlg.value.busy=false;
+    }
+    return{eps,ports,dlg,probeAllBusy,load,probeOne,probeAll,detail,reprobe};
+  }
+};
+
 // ---------- 总览 ----------
 const OverviewView={
   template:`<div>
@@ -369,19 +457,21 @@ const SettingsView={
 
 // ---------- 主应用 ----------
 const App={
-  components:{LoginView,ProfilesView,OverviewView,SettingsView},
+  components:{LoginView,ProfilesView,OverviewView,EndpointsView,SettingsView},
   template:`<login-view v-if="!logged" @ok="logged=true;page='profiles'"></login-view>
   <div v-else class="layout">
     <div class="side">
       <h2>Usque 管理</h2>
       <div class="item" :class="{active:page==='overview'}" @click="page='overview'">📊 总览</div>
       <div class="item" :class="{active:page==='profiles'}" @click="page='profiles'">👤 账号管理</div>
+      <div class="item" :class="{active:page==='endpoints'}" @click="page='endpoints'">🌐 端点管理</div>
       <div class="item" :class="{active:page==='settings'}" @click="page='settings'">⚙️ 系统设置</div>
       <div class="item" @click="logout" style="margin-top:40px">🚪 退出登录</div>
     </div>
     <div class="main">
       <overview-view v-if="page==='overview'"></overview-view>
       <profiles-view v-else-if="page==='profiles'"></profiles-view>
+      <endpoints-view v-else-if="page==='endpoints'"></endpoints-view>
       <settings-view v-else></settings-view>
     </div>
   </div>`,

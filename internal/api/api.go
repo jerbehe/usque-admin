@@ -33,12 +33,15 @@ type Server struct {
 	orphans []manager.OrphanProc
 	orphMu  sync.RWMutex
 
+	epProbes map[string]*probe.EndpointResult // endpoint IP -> 最近探测结果
+	epMu     sync.Mutex
+
 	sessions map[string]time.Time // token -> 过期时间
 	sessMu   sync.Mutex
 }
 
 func New(st *store.Store, m *manager.Manager, w *jobs.Worker, d *probe.Deduper) *Server {
-	return &Server{store: st, manager: m, worker: w, deduper: d, sessions: map[string]time.Time{}}
+	return &Server{store: st, manager: m, worker: w, deduper: d, sessions: map[string]time.Time{}, epProbes: map[string]*probe.EndpointResult{}}
 }
 
 func (s *Server) SetOrphans(o []manager.OrphanProc) {
@@ -560,6 +563,128 @@ func (s *Server) handleLogs(c *gin.Context) {
 	}
 }
 
+// ---------- endpoints(WARP 端点管理) ----------
+
+// endpointList 解析设置中的端点 IP 列表。
+func (s *Server) endpointList() []string {
+	var eps []string
+	v, _ := s.store.GetSetting("endpoints")
+	json.Unmarshal([]byte(v), &eps)
+	return eps
+}
+
+func (s *Server) connectPortList() []int {
+	var ps []int
+	v, _ := s.store.GetSetting("connect_ports")
+	json.Unmarshal([]byte(v), &ps)
+	return ps
+}
+
+// endpointUsers 使用指定端点的运行中实例(ExtraArgs.endpoint 匹配)。
+type endpointUser struct {
+	InstanceID int64  `json:"instance_id"`
+	ProfileID  int64  `json:"profile_id"`
+	Name       string `json:"name"`
+	Mode       string `json:"mode"`
+	Listen     string `json:"listen"`
+	Status     string `json:"status"`
+	EgressIP   string `json:"egress_ip"`
+	EgressColo string `json:"egress_colo"`
+}
+
+func (s *Server) endpointUsers(ip string) []endpointUser {
+	instances, _ := s.store.ListInstances()
+	profiles, _ := s.store.ListProfiles()
+	byID := map[int64]*store.Profile{}
+	for _, p := range profiles {
+		byID[p.ID] = p
+	}
+	users := []endpointUser{}
+	for _, inst := range instances {
+		var ex manager.ExtraArgs
+		json.Unmarshal([]byte(inst.ExtraArgs), &ex)
+		if ex.Endpoint != ip {
+			continue
+		}
+		u := endpointUser{InstanceID: inst.ID, ProfileID: inst.ProfileID,
+			Mode: inst.Mode, Listen: fmt.Sprintf("%s:%d", inst.BindAddr, inst.Port),
+			Status: inst.Status, EgressIP: inst.EgressIP, EgressColo: inst.EgressColo}
+		if p := byID[inst.ProfileID]; p != nil {
+			u.Name = p.Name
+		}
+		users = append(users, u)
+	}
+	return users
+}
+
+// endpointView 列表/详情共用的端点视图。
+func (s *Server) endpointView(ip string, withUsers bool) gin.H {
+	s.epMu.Lock()
+	last := s.epProbes[ip]
+	s.epMu.Unlock()
+	view := gin.H{"ip": ip}
+	if last != nil {
+		view["last_probe"] = last
+		view["best_latency_ms"] = last.BestLatencyMS()
+	} else {
+		view["last_probe"] = nil
+		view["best_latency_ms"] = nil
+	}
+	if withUsers {
+		view["users"] = s.endpointUsers(ip)
+	}
+	return view
+}
+
+func (s *Server) handleListEndpoints(c *gin.Context) {
+	out := []gin.H{}
+	for _, ip := range s.endpointList() {
+		v := s.endpointView(ip, false)
+		users := s.endpointUsers(ip)
+		n := 0
+		for _, u := range users {
+			if u.Status == "running" || u.Status == "starting" {
+				n++
+			}
+		}
+		v["running_users"] = n
+		out = append(out, v)
+	}
+	ok(c, gin.H{"endpoints": out, "connect_ports": s.connectPortList()})
+}
+
+func (s *Server) handleGetEndpoint(c *gin.Context) {
+	ip := c.Param("ip")
+	for _, e := range s.endpointList() {
+		if e == ip {
+			ok(c, s.endpointView(ip, true))
+			return
+		}
+	}
+	fail(c, 404, "端点不存在")
+}
+
+func (s *Server) handleProbeEndpoint(c *gin.Context) {
+	ip := c.Param("ip")
+	found := false
+	for _, e := range s.endpointList() {
+		if e == ip {
+			found = true
+			break
+		}
+	}
+	if !found {
+		fail(c, 404, "端点不存在")
+		return
+	}
+	res := probe.ProbeEndpoint(ip, s.connectPortList())
+	s.epMu.Lock()
+	s.epProbes[ip] = res
+	s.epMu.Unlock()
+	view := s.endpointView(ip, true)
+	ok(c, view)
+}
+
 // ---------- jobs / overview / probe / orphans ----------
 
 func (s *Server) handleJobs(c *gin.Context) {
@@ -690,6 +815,9 @@ func (s *Server) Router() *gin.Engine {
 			auth.GET("/jobs/:batch_id", s.handleJobs)
 			auth.GET("/overview", s.handleOverview)
 			auth.POST("/probe/:id", s.handleProbe)
+			auth.GET("/endpoints", s.handleListEndpoints)
+			auth.GET("/endpoints/:ip", s.handleGetEndpoint)
+			auth.POST("/endpoints/:ip/probe", s.handleProbeEndpoint)
 			auth.GET("/dedup/status", s.handleDedupStatus)
 			auth.POST("/orphans/stop", s.handleOrphanStop)
 			auth.GET("/settings", s.handleGetSettings)
