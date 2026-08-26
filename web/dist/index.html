@@ -299,7 +299,7 @@ const ProfilesView={
       }catch(e){alert('探测失败:'+e.message)}
     }
     function copyCfg(){navigator.clipboard.writeText(detailDlg.value.cfg).then(()=>alert('已复制(含敏感信息,注意保管)'))}
-    async function probe(p){try{const r=await J('/probe/'+p.id);alert(`出口 IP: ${r.egress_ip}\nPoP: ${r.colo}\nwarp: ${r.warp}`);load()}catch(e){alert(e.message)}}
+    async function probe(p){try{const r=await J('/probe/'+p.id,{});alert(`出口 IP: ${r.egress_ip}\nPoP: ${r.colo}\nwarp: ${r.warp}`);load()}catch(e){alert(e.message)}}
     function showLogs(p){
       logDlg.value={p};logLines.value=[];stopSSE();
       J('/profiles/'+p.id+'/logs').then(d=>{logLines.value=d.lines||[]});
