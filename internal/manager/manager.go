@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,10 +20,11 @@ import (
 
 // trackedProc 内存中的进程句柄。
 type trackedProc struct {
-	cmd     *exec.Cmd
-	pid     int
-	started time.Time
-	waited  chan struct{} // Wait goroutine 结束信号
+	cmd        *exec.Cmd
+	pid        int
+	started    time.Time
+	waited     chan struct{} // Wait goroutine 结束信号
+	tempConfig string        // 端点覆盖用的临时配置(进程退出后删除)
 }
 
 // Manager 进程管理器。
@@ -86,6 +88,45 @@ func BuildArgv(bin, sub, configPath, bind string, port int, ex ExtraArgs) []stri
 	return argv
 }
 
+// endpointOverlay 为指定端点生成临时配置:复制原配置并覆盖 endpoint_v4/v6。
+// 文件固定为 configs/ephemeral/<profileID>.json(重复启动覆盖),进程退出后由 waitProc 删除。
+func (m *Manager) endpointOverlay(profile *store.Profile, endpoint string) (string, error) {
+	ip := net.ParseIP(endpoint)
+	if ip == nil {
+		return "", fmt.Errorf("无效端点 IP: %s", endpoint)
+	}
+	data, err := os.ReadFile(profile.ConfigPath)
+	if err != nil {
+		return "", fmt.Errorf("读取配置失败: %w", err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return "", fmt.Errorf("解析配置失败: %w", err)
+	}
+	if ip.To4() != nil {
+		cfg["endpoint_v4"] = endpoint
+	} else {
+		cfg["endpoint_v6"] = endpoint
+	}
+	out, err := json.Marshal(cfg)
+	if err != nil {
+		return "", err
+	}
+	dataDir := "./data"
+	if v, err := m.store.GetSetting("data_dir"); err == nil && v != "" {
+		dataDir = v
+	}
+	dir := filepath.Join(dataDir, "configs", "ephemeral")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	p := filepath.Join(dir, fmt.Sprintf("%d.json", profile.ID))
+	if err := os.WriteFile(p, out, 0o600); err != nil {
+		return "", err
+	}
+	return p, nil
+}
+
 // StartInstance 拉起一个 usque 实例子进程并落库。
 // 调用方保证:端口已校验/分配,profile 存在且无运行实例。
 func (m *Manager) StartInstance(profile *store.Profile, mode, bind string, port int, ex ExtraArgs) (*store.Instance, error) {
@@ -103,7 +144,18 @@ func (m *Manager) StartInstance(profile *store.Profile, mode, bind string, port 
 		sub = "httpproxy"
 	}
 	extraJSON, _ := json.Marshal(ex)
-	argv := BuildArgv(m.Bin(), sub, profile.ConfigPath, bind, port, ex)
+	// 指定端点:生成临时配置覆盖 endpoint_v4/v6(FR-4.3 endpoint)
+	configPath := profile.ConfigPath
+	var tempConfig string
+	if ex.Endpoint != "" {
+		p, oerr := m.endpointOverlay(profile, ex.Endpoint)
+		if oerr != nil {
+			return nil, oerr
+		}
+		tempConfig = p
+		configPath = p
+	}
+	argv := BuildArgv(m.Bin(), sub, configPath, bind, port, ex)
 
 	in := &store.Instance{
 		ProfileID: profile.ID, Mode: mode, BindAddr: bind, Port: port,
@@ -133,7 +185,7 @@ func (m *Manager) StartInstance(profile *store.Profile, mode, bind string, port 
 	starttime, _ := ProcStarttime(cmd.Process.Pid)
 	m.store.UpdateInstanceProc(id, "starting", cmd.Process.Pid, argv, starttime)
 
-	tp := &trackedProc{cmd: cmd, pid: cmd.Process.Pid, started: time.Now(), waited: make(chan struct{})}
+	tp := &trackedProc{cmd: cmd, pid: cmd.Process.Pid, started: time.Now(), waited: make(chan struct{}), tempConfig: tempConfig}
 	m.Mu.Lock()
 	m.Procs[id] = tp
 	m.Mu.Unlock()
@@ -146,6 +198,11 @@ func (m *Manager) StartInstance(profile *store.Profile, mode, bind string, port 
 // waitProc Wait goroutine:2s 存活检查 starting→running;退出更新 status/last_exit。
 func (m *Manager) waitProc(id int64, tp *trackedProc) {
 	defer m.wg.Done()
+	defer func() {
+		if tp.tempConfig != "" {
+			os.Remove(tp.tempConfig) // 端点覆盖的临时配置随进程退出清理
+		}
+	}()
 
 	done := make(chan error, 1)
 	go func() { done <- tp.cmd.Wait() }()

@@ -159,6 +159,11 @@ const ProfilesView={
         <label>监听地址</label><input v-model="startDlg.bind">
         <label>端口(留空自动分配)</label><input type="number" v-model.number="startDlg.port" placeholder="自动">
         <details style="margin-top:8px"><summary class="muted" style="cursor:pointer">高级参数</summary>
+          <label>端点(可选)</label>
+          <select v-model="startDlg.endpoint">
+            <option value="">默认(配置自带)</option>
+            <option v-for="e in eps" :key="e" :value="e">{{e}}</option>
+          </select>
           <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" v-model="startDlg.extra.ipv6" style="width:auto"> IPv6 优先连接 MASQUE</label>
           <label>keepalive(如 30s)</label><input v-model="startDlg.extra.keepalive">
           <label>connect-port</label><input type="number" v-model.number="startDlg.extra.connect_port">
@@ -229,7 +234,7 @@ const ProfilesView={
   </div>
 </div>`,
   setup(){
-    const profiles=ref([]),busy=ref(false),batchId=ref(''),jobs=ref([]),batchMax=ref(5);
+    const profiles=ref([]),busy=ref(false),batchId=ref(''),jobs=ref([]),batchMax=ref(5),eps=ref([]);
     const form=reactive({count:1,name_prefix:'',locale:'',model:'',jwt:'',accept_tos:false});
     const startDlg=ref(null),detailDlg=ref(null),logDlg=ref(null);
     const logLines=ref([]),logFollow=ref(true);let es=null;
@@ -238,7 +243,10 @@ const ProfilesView={
 
     async function load(){
       try{profiles.value=await J('/profiles')}catch(e){}
-      try{const s=await J('/settings');batchMax.value=parseInt(s.batch_max)||5}catch(e){}
+      try{
+        const s=await J('/settings');batchMax.value=parseInt(s.batch_max)||5;
+        try{eps.value=JSON.parse(s.endpoints||'[]')}catch(e2){eps.value=[]}
+      }catch(e){}
     }
     onMounted(()=>{load();pollTimer=setInterval(load,5000)});
     onUnmounted(()=>{clearInterval(pollTimer);stopSSE()});
@@ -260,11 +268,11 @@ const ProfilesView={
     }
     const batchText=computed(()=>{const d=jobs.value.filter(j=>j.status==='success').length;return jobs.value.length?` ${d}/${jobs.value.length} 完成`:''});
 
-    function openStart(p){startDlg.value={p,mode:p.mode||'socks',bind:'0.0.0.0',port:null,extra:{ipv6:false,keepalive:'',connect_port:0},busy:false}}
+    function openStart(p){startDlg.value={p,mode:p.mode||'socks',bind:'0.0.0.0',port:null,endpoint:'',extra:{ipv6:false,keepalive:'',connect_port:0},busy:false}}
     async function doStart(){
       const d=startDlg.value;d.busy=true;
       try{
-        await J('/profiles/'+d.p.id+'/instance',{mode:d.mode,bind:d.bind,port:d.port||0,extra:d.extra});
+        await J('/profiles/'+d.p.id+'/instance',{mode:d.mode,bind:d.bind,port:d.port||0,extra:{ipv6:d.extra.ipv6,keepalive:d.extra.keepalive,connect_port:d.extra.connect_port,endpoint:d.endpoint||''}});
         startDlg.value=null;load();
       }catch(e){alert('启动失败:'+e.message);d.busy=false}
     }
@@ -316,7 +324,7 @@ const ProfilesView={
       try{await fetch('/api/profiles/import',{method:'POST',credentials:'include',body:fd}).then(r=>r.json());load()}catch(e){alert(e.message)}
       ev.target.value='';
     }
-    return{profiles,form,busy,batchId,jobs,batchMax,batchText,submit,load,openStart,startDlg,doStart,stop,del,detail,detailDlg,copyCfg,probe,check,loadAccount,showLogs,logDlg,logLines,logFollow,clearLog,stopSSE,importCfg,file,onFile};
+    return{profiles,form,busy,batchId,jobs,batchMax,batchText,submit,load,eps,openStart,startDlg,doStart,stop,del,detail,detailDlg,copyCfg,probe,check,loadAccount,showLogs,logDlg,logLines,logFollow,clearLog,stopSSE,importCfg,file,onFile};
   }
 };
 
