@@ -229,7 +229,7 @@ const ProfilesView={
   </div>
 </div>`,
   setup(){
-    const profiles=ref([]),busy=ref(false),batchId=ref(''),jobs=ref([]),batchMax=ref(5),p0=null;
+    const profiles=ref([]),busy=ref(false),batchId=ref(''),jobs=ref([]),batchMax=ref(5);
     const form=reactive({count:1,name_prefix:'',locale:'',model:'',jwt:'',accept_tos:false});
     const startDlg=ref(null),detailDlg=ref(null),logDlg=ref(null);
     const logLines=ref([]),logFollow=ref(true);let es=null;
@@ -276,7 +276,6 @@ const ProfilesView={
     async function detail(p,reveal){
       try{
         const d=await J('/profiles/'+p.id+(reveal?'?reveal=1':''));
-        p0=p;
         detailDlg.value={p,tab:'cfg',masked:!!d.config_masked,cfg:JSON.stringify(d.config,null,2)};
       }catch(e){alert(e.message)}
     }
@@ -317,7 +316,7 @@ const ProfilesView={
       try{await fetch('/api/profiles/import',{method:'POST',credentials:'include',body:fd}).then(r=>r.json());load()}catch(e){alert(e.message)}
       ev.target.value='';
     }
-    return{profiles,form,busy,batchId,jobs,batchMax,batchText,submit,load,openStart,startDlg,doStart,stop,del,detail,detailDlg,copyCfg,probe,check,loadAccount,showLogs,logDlg,logLines,logFollow,clearLog,stopSSE,importCfg,file,onFile,p0};
+    return{profiles,form,busy,batchId,jobs,batchMax,batchText,submit,load,openStart,startDlg,doStart,stop,del,detail,detailDlg,copyCfg,probe,check,loadAccount,showLogs,logDlg,logLines,logFollow,clearLog,stopSSE,importCfg,file,onFile};
   }
 };
 
