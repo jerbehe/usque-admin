@@ -27,12 +27,13 @@ import (
 
 // Server API 服务。
 type Server struct {
-	store   *store.Store
-	manager *manager.Manager
-	worker  *jobs.Worker
-	deduper *probe.Deduper
-	orphans []manager.OrphanProc
-	orphMu  sync.RWMutex
+	store     *store.Store
+	manager   *manager.Manager
+	worker    *jobs.Worker
+	deduper   *probe.Deduper
+	connector *probe.Connector
+	orphans   []manager.OrphanProc
+	orphMu    sync.RWMutex
 
 	epProbes map[string]*probe.EndpointResult // endpoint IP -> 最近探测结果
 	epMu     sync.Mutex
@@ -41,8 +42,8 @@ type Server struct {
 	sessMu   sync.Mutex
 }
 
-func New(st *store.Store, m *manager.Manager, w *jobs.Worker, d *probe.Deduper) *Server {
-	return &Server{store: st, manager: m, worker: w, deduper: d, sessions: map[string]time.Time{}, epProbes: map[string]*probe.EndpointResult{}}
+func New(st *store.Store, m *manager.Manager, w *jobs.Worker, d *probe.Deduper, conn *probe.Connector) *Server {
+	return &Server{store: st, manager: m, worker: w, deduper: d, connector: conn, sessions: map[string]time.Time{}, epProbes: map[string]*probe.EndpointResult{}}
 }
 
 func (s *Server) SetOrphans(o []manager.OrphanProc) {
@@ -494,13 +495,13 @@ func (s *Server) handleCheckAccount(c *gin.Context) {
 		return
 	}
 	ok(c, gin.H{
-		"available":     true,
-		"account_type":  account.AccountType,
-		"account_id":    account.ID,
-		"quota":         account.Quota,
-		"premium_data":  account.PremiumData,
-		"warp_plus":     account.WarpPlus,
-		"updated":       account.Updated,
+		"available":    true,
+		"account_type": account.AccountType,
+		"account_id":   account.ID,
+		"quota":        account.Quota,
+		"premium_data": account.PremiumData,
+		"warp_plus":    account.WarpPlus,
+		"updated":      account.Updated,
 	})
 }
 
@@ -577,10 +578,23 @@ func (s *Server) handleStartInstance(c *gin.Context) {
 	}
 	// 启动后 2s 存活检查由 manager goroutine 完成;这里短暂等待后返回状态
 	time.Sleep(100 * time.Millisecond)
-	// 异步触发首次出口探测(FR-7.1)
+	// 异步连通遍历(FR:启动时端点×connect-port 遍历直至连通)+ 首次出口探测去重(FR-7.1)
 	go func() {
 		time.Sleep(3 * time.Second)
-		if cur, err := s.store.GetInstance(inst.ID); err == nil && cur.Status == "running" {
+		cur, err := s.store.GetInstance(inst.ID)
+		if err != nil || cur == nil {
+			return
+		}
+		if s.connector.Enabled() {
+			// 状态不限:端点不可连时 usque 可能在存活判定前就退出,同样进入遍历换组合重启
+			var ok bool
+			if cur, ok = s.connector.EnsureConnected(cur); !ok {
+				return // 全部组合不通,connect_state=failed 已标记
+			}
+		} else if cur.Status != "running" {
+			return
+		}
+		if cur.Status == "running" {
 			s.deduper.CheckAndDedupe(cur)
 		}
 	}()

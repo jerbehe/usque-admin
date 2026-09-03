@@ -26,21 +26,23 @@ type Profile struct {
 
 // Instance 一个 profile 的活跃实例记录。
 type Instance struct {
-	ID           int64     `json:"id"`
-	ProfileID    int64     `json:"profile_id"`
-	Mode         string    `json:"mode"`
-	BindAddr     string    `json:"bind_addr"`
-	Port         int       `json:"port"`
-	ExtraArgs    string    `json:"extra_args,omitempty"` // JSON
-	Argv         string    `json:"argv,omitempty"`       // JSON 数组,接管校验指纹
-	PidStarttime string    `json:"pid_starttime,omitempty"`
-	Status       string    `json:"status"` // stopped|starting|running|exited
-	Pid          int       `json:"pid,omitempty"`
-	LastExit     string    `json:"last_exit,omitempty"`
-	EgressIP     string    `json:"egress_ip,omitempty"`
-	EgressColo   string    `json:"egress_colo,omitempty"`
-	EgressDup    bool      `json:"egress_dup"`
-	DedupState   string    `json:"dedup_state,omitempty"` // ""|dup|exhausted
+	ID           int64  `json:"id"`
+	ProfileID    int64  `json:"profile_id"`
+	Mode         string `json:"mode"`
+	BindAddr     string `json:"bind_addr"`
+	Port         int    `json:"port"`
+	ExtraArgs    string `json:"extra_args,omitempty"` // JSON
+	Argv         string `json:"argv,omitempty"`       // JSON 数组,接管校验指纹
+	PidStarttime string `json:"pid_starttime,omitempty"`
+	Status       string `json:"status"` // stopped|starting|running|exited
+	Pid          int    `json:"pid,omitempty"`
+	LastExit     string `json:"last_exit,omitempty"`
+	EgressIP     string `json:"egress_ip,omitempty"`
+	EgressColo   string `json:"egress_colo,omitempty"`
+	EgressDup    bool   `json:"egress_dup"`
+	DedupState   string `json:"dedup_state,omitempty"` // ""|dup|exhausted
+	// ConnectState 连通遍历进度:"trying <endpoint:port>"|"ok <endpoint:port>"|"failed"
+	ConnectState string    `json:"connect_state,omitempty"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
@@ -125,7 +127,34 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migrate: %w", err)
 		}
 	}
+	// 轻量列迁移:老库补 connect_state
+	if !s.hasColumn("instances", "connect_state") {
+		if _, err := s.db.Exec(`ALTER TABLE instances ADD COLUMN connect_state TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("migrate connect_state: %w", err)
+		}
+	}
 	return nil
+}
+
+func (s *Store) hasColumn(table, col string) bool {
+	rows, err := s.db.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return false
+		}
+		if name == col {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------- settings ----------
@@ -147,9 +176,10 @@ func DefaultSettings() map[string]string {
 		"dedup_retry_max":   "5",
 		"dedup_exhaust_n":   "3",
 		"patrol_interval":   "600", // 秒,出口巡检周期
+		"endpoint_traverse": "on",  // 启动时遍历 端点IP×connect-port 直至连通
 		"endpoints":         `["162.159.192.0","162.159.193.0","162.159.198.0","188.114.96.0","188.114.97.0"]`,
 		"connect_ports":     `[8443,443,2053,2083,2087,2096]`, // 8443 优先:部分网络会丢弃 UDP/443 的 QUIC 流量
-		"admin_password":    "", // bcrypt 哈希,空 = 未初始化
+		"admin_password":    "",                               // bcrypt 哈希,空 = 未初始化
 	}
 }
 
@@ -274,18 +304,19 @@ func (s *Store) DeleteProfile(id int64) error {
 
 // ---------- instances ----------
 
-const instanceCols = `id,profile_id,mode,bind_addr,port,extra_args,argv,pid_starttime,status,pid,last_exit,egress_ip,egress_colo,egress_dup,dedup_state,updated_at`
+const instanceCols = `id,profile_id,mode,bind_addr,port,extra_args,argv,pid_starttime,status,pid,last_exit,egress_ip,egress_colo,egress_dup,dedup_state,connect_state,updated_at`
 
 func scanInstance(row interface{ Scan(...any) error }) (*Instance, error) {
 	i := &Instance{}
-	var extra, argv, starttime, lastExit, egressIP, egressColo, dedup sql.NullString
+	var extra, argv, starttime, lastExit, egressIP, egressColo, dedup, connect sql.NullString
 	err := row.Scan(&i.ID, &i.ProfileID, &i.Mode, &i.BindAddr, &i.Port, &extra, &argv, &starttime,
-		&i.Status, &i.Pid, &lastExit, &egressIP, &egressColo, &i.EgressDup, &dedup, &i.UpdatedAt)
+		&i.Status, &i.Pid, &lastExit, &egressIP, &egressColo, &i.EgressDup, &dedup, &connect, &i.UpdatedAt)
 	if err != nil {
 		return nil, err
 	}
 	i.ExtraArgs, i.Argv, i.PidStarttime = extra.String, argv.String, starttime.String
 	i.LastExit, i.EgressIP, i.EgressColo, i.DedupState = lastExit.String, egressIP.String, egressColo.String, dedup.String
+	i.ConnectState = connect.String
 	return i, nil
 }
 
@@ -349,6 +380,14 @@ func (s *Store) UpdateInstanceEgress(id int64, ip, colo string, dup bool, dedupS
 	defer s.mu.Unlock()
 	_, err := s.db.Exec(`UPDATE instances SET egress_ip=?, egress_colo=?, egress_dup=?, dedup_state=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`,
 		ip, colo, dup, dedupState, id)
+	return err
+}
+
+// UpdateInstanceConnectState 更新连通遍历进度。
+func (s *Store) UpdateInstanceConnectState(id int64, state string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE instances SET connect_state=?, updated_at=CURRENT_TIMESTAMP WHERE id=?`, state, id)
 	return err
 }
 

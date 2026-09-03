@@ -27,6 +27,11 @@ const traceURL = "https://cloudflare.com/cdn-cgi/trace"
 
 // Probe 经实例代理端口请求 cdn-cgi/trace,15s 超时。
 func Probe(mode, bindAddr string, port int) (*Result, error) {
+	return ProbeWithTimeout(mode, bindAddr, port, 15*time.Second)
+}
+
+// ProbeWithTimeout 同 Probe,超时可调(连通遍历用短超时加速扫描)。
+func ProbeWithTimeout(mode, bindAddr string, port int, timeout time.Duration) (*Result, error) {
 	scheme := "socks5"
 	if mode == "http" {
 		scheme = "http"
@@ -41,9 +46,9 @@ func Probe(mode, bindAddr string, port int) (*Result, error) {
 	}
 	client := &http.Client{
 		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
-		Timeout:   15 * time.Second,
+		Timeout:   timeout,
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 16*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout+time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", traceURL, nil)
 	resp, err := client.Do(req)
@@ -184,6 +189,12 @@ func (d *Deduper) CheckAndDedupe(inst *store.Instance) {
 		if err := d.restartFn(inst, connectPort); err != nil {
 			break
 		}
+		// 重启会删旧建新实例记录(ID 变化),必须重取,否则后续状态更新落空
+		cur, err := d.store.GetInstanceByProfile(inst.ProfileID)
+		if err != nil {
+			continue
+		}
+		inst = cur
 		time.Sleep(5 * time.Second) // 等待实例起来
 		res2, err := Probe(inst.Mode, inst.BindAddr, inst.Port)
 		if err != nil {

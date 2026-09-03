@@ -97,7 +97,45 @@ func main() {
 		},
 	)
 
-	srv := api.New(st, m, worker, deduper)
+	settingStr := func(key, def string) string {
+		if v, err := st.GetSetting(key); err == nil && v != "" {
+			return v
+		}
+		return def
+	}
+
+	// 连通遍历器(FR:启动时端点×connect-port 遍历直至连通)
+	connector := probe.NewConnector(st,
+		func() bool { return settingStr("endpoint_traverse", "on") == "on" },
+		func() []string {
+			var eps []string
+			v, _ := st.GetSetting("endpoints")
+			json.Unmarshal([]byte(v), &eps)
+			return eps
+		},
+		func() []int {
+			var ps []int
+			v, _ := st.GetSetting("connect_ports")
+			json.Unmarshal([]byte(v), &ps)
+			return ps
+		},
+		func(inst *store.Instance, endpoint string, connectPort int) (*store.Instance, error) {
+			p, err := st.GetProfile(inst.ProfileID)
+			if err != nil {
+				return nil, err
+			}
+			if err := m.StopInstance(inst); err != nil {
+				return nil, err
+			}
+			var ex manager.ExtraArgs
+			json.Unmarshal([]byte(inst.ExtraArgs), &ex)
+			ex.Endpoint = endpoint
+			ex.ConnectPort = connectPort
+			return m.StartInstance(p, inst.Mode, inst.BindAddr, inst.Port, ex)
+		},
+	)
+
+	srv := api.New(st, m, worker, deduper, connector)
 
 	// 恢复接管(NFR-1)
 	autoRestart := false

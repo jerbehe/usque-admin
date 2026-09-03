@@ -48,6 +48,9 @@ const API=(p,opt)=>fetch('/api'+p,{credentials:'include',...opt}).then(async r=>
   if(!r.ok)throw new Error(j.msg||('HTTP '+r.status));return j.data;
 });
 const J=(p,body,method)=>API(p,{method:method||(body?'POST':'GET'),headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+// 连通遍历状态(connect_state)徽标:样式复用现有配色
+const connectCls=s=>{const k=s.split(' ')[0];return k==='ok'?'b-running':k==='failed'?'b-exited':'b-starting'};
+const connectTxt=s=>{const i=s.indexOf(' '),k=i<0?s:s.slice(0,i),rest=i<0?'':' '+s.slice(i+1);return ({trying:'连接中',ok:'已连通',failed:'连通失败'}[k]||k)+rest};
 
 // ---------- 登录/初始化组件 ----------
 const LoginView={
@@ -125,6 +128,7 @@ const ProfilesView={
           <td>{{p.id}}</td><td>{{p.name}}</td>
           <td class="muted">{{p.ipv4}}<br>{{p.ipv6}}</td>
           <td><span class="badge" :class="'b-'+(p.instance?p.instance.status:'stopped')">{{p.instance?p.instance.status:'未启动'}}</span>
+            <span v-if="p.instance&&p.instance.connect_state" class="badge" :class="connectCls(p.instance.connect_state)">{{connectTxt(p.instance.connect_state)}}</span>
             <span v-if="p.instance&&p.instance.dedup_state" class="badge" :class="'b-'+p.instance.dedup_state">{{p.instance.dedup_state==='exhausted'?'出口池穷尽':'出口重复'}}</span></td>
           <td>{{p.instance?p.instance.port:'-'}}</td>
           <td class="muted">{{p.instance&&p.instance.egress_ip?p.instance.egress_ip:'-'}}<br>{{p.instance&&p.instance.egress_colo?p.instance.egress_colo:''}}</td>
@@ -167,6 +171,7 @@ const ProfilesView={
           <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" v-model="startDlg.extra.ipv6" style="width:auto"> IPv6 优先连接 MASQUE</label>
           <label>keepalive(如 30s)</label><input v-model="startDlg.extra.keepalive">
           <label>connect-port</label><input type="number" v-model.number="startDlg.extra.connect_port">
+          <p class="muted" style="margin:6px 0 0">连接不通时自动按 系统设置 的 端点 IP 段 × connect-port 列表遍历重试,直至连通(可在设置关闭)</p>
         </details>
         <div style="margin-top:16px"><button class="btn" :disabled="startDlg.busy">启动</button>
         <button class="btn ghost" type="button" @click="startDlg=null" style="margin-left:8px">取消</button></div>
@@ -324,7 +329,7 @@ const ProfilesView={
       try{await fetch('/api/profiles/import',{method:'POST',credentials:'include',body:fd}).then(r=>r.json());load()}catch(e){alert(e.message)}
       ev.target.value='';
     }
-    return{profiles,form,busy,batchId,jobs,batchMax,batchText,submit,load,eps,openStart,startDlg,doStart,stop,del,detail,detailDlg,copyCfg,probe,check,loadAccount,showLogs,logDlg,logLines,logFollow,clearLog,stopSSE,importCfg,file,onFile};
+    return{profiles,form,busy,batchId,jobs,batchMax,batchText,submit,load,eps,openStart,startDlg,doStart,stop,del,detail,detailDlg,copyCfg,probe,check,loadAccount,showLogs,logDlg,logLines,logFollow,clearLog,stopSSE,importCfg,file,onFile,connectCls,connectTxt};
   }
 };
 
@@ -437,7 +442,8 @@ const OverviewView={
     <tbody><tr v-for="v in o.instances||[]" :key="v.id">
       <td>{{v.name}}</td><td>{{v.instance?v.instance.mode:'-'}}</td>
       <td class="muted">{{v.instance?v.instance.bind_addr+':'+v.instance.port:'-'}}</td>
-      <td><span class="badge" :class="'b-'+(v.instance?v.instance.status:'stopped')">{{v.instance?v.instance.status:'-'}}</span></td>
+      <td><span class="badge" :class="'b-'+(v.instance?v.instance.status:'stopped')">{{v.instance?v.instance.status:'-'}}</span>
+        <span v-if="v.instance&&v.instance.connect_state" class="badge" :class="connectCls(v.instance.connect_state)">{{connectTxt(v.instance.connect_state)}}</span></td>
       <td class="muted">{{v.instance&&v.instance.egress_ip?v.instance.egress_ip:'-'}} {{v.instance&&v.instance.egress_colo?'('+v.instance.egress_colo+')':''}}</td>
       <td><span v-if="v.instance&&v.instance.dedup_state" class="badge" :class="'b-'+v.instance.dedup_state">{{v.instance.dedup_state}}</span><span v-else class="muted">正常</span></td>
       <td class="muted">{{v.instance&&v.instance.last_exit?v.instance.last_exit:''}}</td>
@@ -454,7 +460,7 @@ const OverviewView={
       for(const orp of(o.value.orphans||[])){try{await J('/orphans/stop',{pid:orp.pid})}catch(e){}}
       load();
     }
-    return{o,stopOrphans};
+    return{o,stopOrphans,connectCls,connectTxt};
   }
 };
 
@@ -490,6 +496,10 @@ const SettingsView={
     <div class="row">
       <div><label>出口巡检周期(秒)</label><input type="number" v-model="s.patrol_interval"></div>
       <div><label>connect-port 列表(JSON)</label><input v-model="s.connect_ports"></div>
+    </div>
+    <div class="row">
+      <div><label>启动连通遍历(连不上自动换 端点×connect-port)</label><select v-model="s.endpoint_traverse"><option value="on">on</option><option value="off">off</option></select></div>
+      <div></div>
     </div>
     <label>端点 IP 段(JSON)</label><input v-model="s.endpoints">
     <button class="btn" style="margin-top:16px" :disabled="busy">保存设置</button>

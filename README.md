@@ -34,6 +34,7 @@ docker compose up -d
 | 管理员认证 | 单用户密码(bcrypt),cookie session,24h 过期 |
 | 账号注册 | 单次/批量(默认上限 5),串行队列防风控,失败自动重试 |
 | 实例管理 | SOCKS5/HTTP 模式,端口池自动分配或手动指定,启停/重启、实时日志(SSE) |
+| 连通遍历 | 启动时按 端点 IP 段 × connect-port 列表自动重试(单 IP 端口全败换下一 IP),直至隧道探测连通;可开关 |
 | 状态恢复 | 管理服务重启后按 PID+argv+starttime 三重校验接管隧道子进程;auto_restart=on 时自动拉起 |
 | 出口 IP 探测 | 经代理请求 `cdn-cgi/trace` 展示出口 IP/PoP;重复时换 connect-port 重连去重(尽力而为),低频巡检告警 |
 | 配置管理 | 详情(敏感字段脱敏)、导出/导入 JSON、删除(运行中拦截) |
@@ -52,6 +53,7 @@ docker compose up -d
 | `shutdown_policy` | stop | stop=管理服务退出时全停;keep=保留隧道 |
 | `listen_addr` | 127.0.0.1:8080 | 管理端口(默认仅本机) |
 | `dedup_retry_max` / `dedup_exhaust_n` / `patrol_interval` | 5 / 3 / 600 | 出口去重参数 |
+| `endpoint_traverse` | on | 启动连通遍历开关(遍历 `endpoints` × `connect_ports` 直至连通) |
 
 ## 安全说明
 

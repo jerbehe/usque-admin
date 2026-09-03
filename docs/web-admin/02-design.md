@@ -167,6 +167,7 @@ type Deduper struct {
 
 - **探测**:`probe` 模块经实例代理端口 GET `cdn-cgi/trace`,解析 `ip=/colo=`,超时 15s,失败计 1 次探测失败;
 - **去重重连**:实例启动成功且存活 2s 后触发首次探测;重复则从端点池取下一个未用组合,执行「停止 → 改 endpoint/connect-port 参数 → 启动 → 探测」,重试上限与退避读设置;
+- **连通遍历(Connector)**:启动实例后先探测当前 endpoint×connect-port,不通则按设置的 端点 IP 列表(外层)× connect-port 列表(内层)逐组合执行「停止 → 覆盖 endpoint/connect-port 重启 → 经代理探测」,单 IP 端口全败才换下一 IP;全部穷尽置 `connect_state=failed`,成功置 `ok <endpoint:port>`。usque 本体只连配置钉死的单个端点,组合遍历由管理层编排;进度经 instances.connect_state 展示;设置项 `endpoint_traverse` 可关。注意重启会删旧建新实例记录(ID 变化),循环内必须按 profile 重取;用户手动停止(status=stopped)时中止遍历;
 - **穷尽判定**:连续 N 次同一 IP 即停,instance 标记 `egress_dedup: exhausted`,前端黄牌提示;
 - **巡检**:ticker 定期对全部 running 实例探测,冲突仅告警(实例状态上标 `egress_dup: true`),不自动重连;
 - 端点池支持用户在设置页增删(端点 IP 与端口列表均为设置项)。
